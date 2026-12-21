@@ -260,8 +260,8 @@ class MeasurementStore:
             (location_id,)).fetchone()
         return dict(row) if row else None
 
-    def location_averages(self, space_id):
-        """Real samples only; failed metrics stay absent rather than becoming zero."""
+    def location_averages(self, space_id, *, data_kind='real'):
+        """Average one data kind; failed metrics stay absent rather than becoming zero."""
         return [dict(row) for row in self.connection.execute('''
             SELECT l.id, l.name, l.x, l.y, COUNT(m.id) AS samples,
               COUNT(CASE WHEN m.status IN ('ok','partial') THEN m.rssi_dbm END) AS rssi_samples,
@@ -272,30 +272,31 @@ class MeasurementStore:
                 AS packet_loss_percent
             FROM location l
             LEFT JOIN measurement m ON m.location_id = l.id
-              AND m.session_id IN (SELECT id FROM session WHERE data_kind = 'real')
+              AND m.session_id IN (SELECT id FROM session WHERE data_kind = ?)
             LEFT JOIN ping_result p ON p.measurement_id = m.id AND p.target_kind = 'external'
               AND m.status IN ('ok','partial')
-            WHERE l.space_id = ? GROUP BY l.id ORDER BY l.id''', (space_id,))]
+            WHERE l.space_id = ? GROUP BY l.id ORDER BY l.id''', (data_kind, space_id))]
 
-    def survey_access_points(self, space_id):
-        """List APs with usable real location measurements in this space."""
+    def survey_access_points(self, space_id, *, data_kind='real'):
+        """List APs with usable location measurements of the requested kind."""
         return [dict(row) for row in self.connection.execute('''
             SELECT m.bssid, m.band, MAX(m.ssid) AS ssid, COUNT(*) AS samples
             FROM location l JOIN measurement m ON m.location_id = l.id
             JOIN session s ON s.id = m.session_id
-            WHERE l.space_id = ? AND s.data_kind = 'real'
+            WHERE l.space_id = ? AND s.data_kind = ?
               AND m.status IN ('ok', 'partial') AND json_array_length(m.warnings_json) = 0
-            GROUP BY m.bssid, m.band ORDER BY samples DESC, m.bssid, m.band''', (space_id,))]
+            GROUP BY m.bssid, m.band ORDER BY samples DESC, m.bssid, m.band''',
+            (space_id, data_kind))]
 
-    def survey_rows(self, space_id, bssid, band):
-        """Yield points and their eligible real measurements for one AP and band."""
+    def survey_rows(self, space_id, bssid, band, *, data_kind='real'):
+        """Yield points and their eligible measurements for one AP and band."""
         for row in self.connection.execute('''
             SELECT l.id, l.name, l.x, l.y, m.raw_result_json
             FROM location l LEFT JOIN measurement m ON m.location_id = l.id
               AND m.bssid IS ? AND m.band IS ? AND m.status IN ('ok', 'partial')
               AND json_array_length(m.warnings_json) = 0
-              AND m.session_id IN (SELECT id FROM session WHERE data_kind = 'real')
-            WHERE l.space_id = ? ORDER BY l.id, m.id''', (bssid, band, space_id)):
+              AND m.session_id IN (SELECT id FROM session WHERE data_kind = ?)
+            WHERE l.space_id = ? ORDER BY l.id, m.id''', (bssid, band, data_kind, space_id)):
             yield row['id'], row['name'], row['x'], row['y'], (
                 json.loads(row['raw_result_json']) if row['raw_result_json'] is not None else None)
 

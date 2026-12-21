@@ -34,7 +34,9 @@ def evaluate_quality(result, *, download_target=100, upload_target=20):
     rssi = wifi.get('rssi_dbm')
     if not blocked and finite(rssi, -100, 0):
         scores['rssi'] = interpolate(rssi, [(-100, 0), (-85, 20), (-75, 40), (-67, 60), (-55, 90), (-50, 100)])
-        if wifi.get('rssi_source') != 'native_wifi':
+        if wifi.get('rssi_source') == 'example':
+            notes.append('RSSI는 시연용 예제 값입니다.')
+        elif wifi.get('rssi_source') != 'native_wifi':
             notes.append('RSSI는 추정값 또는 출처 미확인입니다.')
     for target in ('gateway', 'external'):
         ping = (result.get('ping') or {}).get(target) or {}

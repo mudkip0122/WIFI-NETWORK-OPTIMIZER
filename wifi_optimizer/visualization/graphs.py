@@ -87,7 +87,7 @@ class RealTimeGraphs(ttk.Frame):
             self.ax.set_ylim(bottom=0)
         if self.history.rows:
             first, last = self.history.rows[0]['time'], self.history.rows[-1]['time']
-            self.ax.set_xlim(max(0, first - 1), max(last + 1, first + 25))
+            self.ax.set_xlim(max(0, first - 1), max(last + 1, first + 5))
         self.ax.grid(True, alpha=0.25)
         self.ax.legend(loc='upper left')
         if not any(math.isfinite(y) for key, _ in series for y in self.history.series(key)[1]):

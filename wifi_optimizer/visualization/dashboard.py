@@ -21,7 +21,8 @@ def readings(result):
     for key in ('ssid', 'bssid', 'interface', 'channel', 'band'):
         value = wifi.get(key)
         values[key] = str(value) if value is not None else '측정 불가'
-    source = '드라이버 실측' if wifi.get('rssi_source') == 'native_wifi' else '추정/미확인'
+    sources = {'native_wifi': '드라이버 실측', 'example': '예제'}
+    source = sources.get(wifi.get('rssi_source'), '추정/미확인')
     values['rssi'] = number(wifi.get('rssi_dbm'), 'dBm')
     if wifi.get('rssi_dbm') is not None:
         values['rssi'] += f' ({source})'
@@ -43,20 +44,21 @@ class Dashboard(ttk.LabelFrame):
         super().__init__(parent, text='현재 Wi-Fi Dashboard', padding=10)
         self.values = {}
         self.updated = StringVar(master=self, value='완료된 측정 대기')
-        ttk.Label(self, textvariable=self.updated).grid(row=0, column=0, columnspan=3, sticky='w')
+        columns = 4
+        ttk.Label(self, textvariable=self.updated).grid(row=0, column=0, columnspan=columns, sticky='w')
         for index, (key, title) in enumerate(FIELDS):
             frame = ttk.Frame(self, padding=4)
-            frame.grid(row=index // 3 + 1, column=index % 3, sticky='nsew', padx=3, pady=2)
+            frame.grid(row=index // columns + 1, column=index % columns, sticky='nsew', padx=3, pady=2)
             ttk.Label(frame, text=title).pack(anchor='w')
             variable = StringVar(master=self, value='측정 대기')
             self.values[key] = variable
             ttk.Label(frame, textvariable=variable, font=('Malgun Gothic', 10, 'bold'),
-                      wraplength=280).pack(anchor='w')
-        for col in range(3):
+                      wraplength=205).pack(anchor='w')
+        for col in range(columns):
             self.columnconfigure(col, weight=1, uniform='metric')
         self.quality = StringVar(master=self, value='품질 평가 대기')
         ttk.Label(self, textvariable=self.quality, wraplength=920).grid(
-            row=6, column=0, columnspan=3, sticky='w', pady=(4, 0))
+            row=5, column=0, columnspan=columns, sticky='w', pady=(4, 0))
 
     def show_result(self, result):
         quality = evaluate_quality(result)

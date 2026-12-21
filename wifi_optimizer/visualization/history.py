@@ -12,7 +12,7 @@ from ..storage import DEFAULT_DB_PATH, MeasurementStore
 
 
 class HistoryWindow:
-    def __init__(self, parent, db_path=DEFAULT_DB_PATH):
+    def __init__(self, parent, db_path=DEFAULT_DB_PATH, *, data_kind='real'):
         self.window = tk.Toplevel(parent)
         self.window.title('저장된 Wi-Fi 측정 기록')
         self.window.geometry('1160x720')
@@ -36,7 +36,7 @@ class HistoryWindow:
             ttk.Entry(filters, textvariable=variable, width=28 if column < 2 else 20).grid(
                 row=1, column=column, padx=(0, 8), sticky='ew')
             filters.columnconfigure(column, weight=1)
-        self.kind = tk.StringVar(value='실측')
+        self.kind = tk.StringVar(value='예제' if data_kind == 'example' else '실측')
         ttk.Label(filters, text='데이터 종류').grid(row=0, column=4)
         ttk.Combobox(filters, textvariable=self.kind, values=['실측', '예제', '전체'],
                      state='readonly', width=8).grid(row=1, column=4)

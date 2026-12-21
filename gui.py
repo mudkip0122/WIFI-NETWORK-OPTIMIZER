@@ -1,7 +1,9 @@
 """Tk front end for the shared periodic Wi-Fi collector."""
-import datetime
+import argparse
 import json
+from pathlib import Path
 import queue
+from tempfile import TemporaryDirectory
 import time
 from collections import deque
 import tkinter as tk
@@ -14,11 +16,13 @@ from wifi_optimizer.visualization.graphs import RealTimeGraphs
 
 
 class WifiMonitorApp:
-    def __init__(self, root, auto_start=True):
+    def __init__(self, root, auto_start=True, *, db_path=None, demo=False):
         self.root = root
-        root.title("Wi-Fi 품질 모니터링")
-        root.geometry("1000x960")
-        root.minsize(950, 880)
+        self.db_path = db_path
+        self.data_kind = 'example' if demo else 'real'
+        root.title("Wi-Fi 품질 모니터링 · 예제 모드" if demo else "Wi-Fi 품질 모니터링")
+        root.geometry("1000x760")
+        root.minsize(900, 660)
         self.collector = None
         self.selected_location = None
         self.location_label = tk.StringVar(value='측정 위치: 미지정 (일반 모니터링)')
@@ -30,8 +34,7 @@ class WifiMonitorApp:
         self.target = tk.StringVar(value="1.1.1.1")
         self.interval = tk.StringVar(value="5")
         self.status = tk.StringVar(value="측정 대기")
-        self.connection = tk.StringVar(value="연결 정보 대기")
-        self.quality = tk.StringVar(value="Ping / 손실 측정 대기")
+        self.errors = tk.StringVar()
         self.storage_status = tk.StringVar(value="측정 결과는 로컬 DB에 자동 저장됩니다.")
         settings = ttk.Frame(root, padding=10)
         settings.pack()
@@ -54,31 +57,39 @@ class WifiMonitorApp:
         controls.pack()
         self.start_btn = ttk.Button(controls, text="자동 측정 시작", command=self.start)
         self.stop_btn = ttk.Button(controls, text="중지", command=self.stop, state="disabled")
-        self.speed_btn = ttk.Button(controls, text="속도 포함 1회 예약 (약 12 MB)",
+        speed_label = '속도 예제 1회 예약' if demo else '속도 포함 1회 예약 (약 12 MB)'
+        self.speed_btn = ttk.Button(controls, text=speed_label,
                                     command=self.request_speed, state="disabled")
         for button in (self.start_btn, self.stop_btn, self.speed_btn):
             button.pack(side="left", padx=5)
         ttk.Label(root, textvariable=self.status, wraplength=920).pack(pady=5)
         ttk.Label(root, textvariable=self.storage_status, wraplength=920).pack()
+        if demo:
+            ttk.Label(root, text='예제 모드 · 생성한 데이터를 임시 DB에 저장합니다.',
+                      foreground='#772457').pack()
         self.dashboard = Dashboard(root)
         self.dashboard.pack(fill="x", padx=10, pady=6)
         plt.rc("font", family="Malgun Gothic")
         plt.rcParams["axes.unicode_minus"] = False
         self.graphs = RealTimeGraphs(root)
-        self.graphs.pack(fill="both", expand=True)
         self.fig = self.graphs.fig
-        ttk.Label(root, textvariable=self.quality, justify="left", wraplength=920).pack(pady=8)
-        ttk.Label(root, text="속도는 단일 HTTPS 처리량 · 중지 시 진행 중인 단계의 종료를 기다립니다.").pack()
         footer = ttk.Frame(root, padding=8)
-        footer.pack()
+        footer.pack(side='bottom')
         for label, callback in [("최근 결과 JSON 저장", self.save_quality),
                                 ("저장 기록 조회", self.show_history),
                                 ("신호 요약 저장", self.save_report), ("신호 추세", self.analyze_trend)]:
             ttk.Button(footer, text=label, command=callback).pack(side="left", padx=5)
+        ttk.Label(root, text="중지 시 진행 중인 측정 단계가 끝날 때까지 기다립니다.").pack(side='bottom')
+        ttk.Label(root, textvariable=self.errors, justify="left", wraplength=860).pack(side='bottom')
+        self.graphs.pack(fill="both", expand=True)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.timer = root.after(100, self.poll)
         if auto_start:
             root.after(0, self.start)
+
+    def database_path(self):
+        from wifi_optimizer.storage import DEFAULT_DB_PATH
+        return DEFAULT_DB_PATH if self.db_path is None else self.db_path
 
     def start(self):
         if self.closing or (self.collector and self.collector.running):
@@ -89,7 +100,9 @@ class WifiMonitorApp:
                                      self.selected_location['id'] if self.selected_location else None)
             if self.collector and (self.collector.config != config or self.collector.closing):
                 if not self.collector.close():
-                    self.status.set("이전 세션 저장 마무리 중 · 잠시 후 다시 시작해 주세요.")
+                    self.start_btn.config(state='disabled')
+                    self.status.set('이전 세션 저장 마무리 중')
+                    self.root.after(150, self.start)
                     return
                 self.collector = None
                 self.graphs.history.clear()
@@ -98,7 +111,13 @@ class WifiMonitorApp:
                 self.connection_key = None
                 self.graphs.draw()
             if self.collector is None:
-                self.collector = WiFiCollector(config)
+                measure = None
+                if self.data_kind == 'example':
+                    from wifi_optimizer.demo import example_measurement
+                    measure = example_measurement(self.selected_location)
+                log_dir = self.database_path().parent if measure else 'logs'
+                self.collector = WiFiCollector(config, db_path=self.database_path(),
+                                               measure=measure, data_kind=self.data_kind, log_dir=log_dir)
             self.collector.start()
         except (ValueError, OSError) as exc:
             self.status.set(f"시작 실패: {exc}")
@@ -109,7 +128,8 @@ class WifiMonitorApp:
         self.speed_btn.config(state="normal")
         for entry in self.entries:
             entry.config(state="disabled")
-        self.status.set("자동 측정 시작 · Wi-Fi / Ping / 손실 수집 중")
+        self.status.set("예제 데이터 생성 중" if self.data_kind == 'example'
+                        else "자동 측정 시작 · Wi-Fi / Ping / 손실 수집 중")
 
     def stop(self):
         if self.collector:
@@ -124,10 +144,6 @@ class WifiMonitorApp:
             self.status.set("속도 포함 1회 측정 예약됨 · 현재 측정 뒤 실행")
         else:
             self.status.set("이미 예약됐거나 자동 측정이 중지되어 있습니다.")
-
-    @staticmethod
-    def display(value):
-        return "측정 불가" if value is None else f"{value:.2f}"
 
     def show_result(self, result):
         self.last_quality = result
@@ -147,37 +163,27 @@ class WifiMonitorApp:
                 self.x_data.clear()
                 self.y_data.clear()
                 self.connection_key = key
-            source = "드라이버 실측" if wifi["rssi_source"] == "native_wifi" else "추정/미확인"
-            self.connection.set(
-                f"{wifi['interface']} | SSID: {wifi['ssid']} | BSSID: {wifi['bssid']}\n"
-                f"RSSI: {self.display(wifi['rssi_dbm'])} dBm ({source}) | "
-                f"채널: {wifi['channel']} | 대역: {wifi['band']} | 신호: {wifi['signal_percent']}%"
-            )
             if wifi["signal_percent"] is not None:
                 self.x_data.append(time.monotonic() - self.started_at)
                 self.y_data.append(wifi["signal_percent"])
-        else:
-            self.connection.set("현재 연결 정보 확인 불가 · 그래프는 이전 측정 기록")
-        lines = []
+        lines = [result['error']] if result.get('error') else []
+        ranges = []
         for name, value in result.get("ping", {}).items():
-            lines.append(f"{name}: 평균 {self.display(value.get('avg_ms'))} ms / "
-                         f"최소 {self.display(value.get('min_ms'))} / 최대 {self.display(value.get('max_ms'))} / "
-                         f"손실 {self.display(value.get('packet_loss_percent'))}% [{value['status']}]")
             if value.get("error"):
-                lines.append(value["error"])
+                lines.append(f"{name}: {value['error']}")
+            low, high = value.get('min_ms'), value.get('max_ms')
+            if low is not None and high is not None:
+                label = '게이트웨이' if name == 'gateway' else '외부'
+                ranges.append(f'{label} {low:g}~{high:g} ms')
+        if ranges:
+            lines.insert(0, 'Ping 최소~최대 · ' + ' / '.join(ranges))
         speed = result.get("speed", {})
-        if speed.get("status") != "not_requested":
-            lines.append(f"다운로드 {self.display(speed.get('download', {}).get('mbps'))} Mbps / "
-                         f"업로드 {self.display(speed.get('upload', {}).get('mbps'))} Mbps [{speed.get('status')}]")
-            for direction in ("download", "upload"):
-                if speed.get(direction, {}).get("error"):
-                    lines.append(f"{direction}: {speed[direction]['error']}")
-        else:
-            lines.append("속도: 이번 주기에는 측정하지 않음 (수동 예약 가능)")
-        if result.get("error"):
-            lines.append(result["error"])
+        for direction in ("download", "upload"):
+            transfer = speed.get(direction) or {}
+            if transfer.get("error"):
+                lines.append(f"{direction}: {transfer['error']}")
         lines.extend(result.get("warnings", []))
-        self.quality.set("\n".join(lines))
+        self.errors.set("\n".join(lines))
 
     def poll(self):
         if self.collector:
@@ -191,7 +197,8 @@ class WifiMonitorApp:
                     f"DB 저장 오류 누적 {self.collector.storage_failures}회 · 일부 기록이 저장되지 않았을 수 있습니다. "
                     f"{self.collector.storage_error}")
             if not self.collector.running:
-                self.start_btn.config(state="normal")
+                if not self.collector.closing:
+                    self.start_btn.config(state="normal")
                 self.stop_btn.config(state="disabled")
                 self.speed_btn.config(state="disabled")
                 for entry in self.entries:
@@ -224,13 +231,11 @@ class WifiMonitorApp:
 
     def show_history(self):
         from wifi_optimizer.visualization.history import HistoryWindow
-        from wifi_optimizer.storage import DEFAULT_DB_PATH
         existing = getattr(self, 'history_window', None)
         if existing is not None and existing.window.winfo_exists():
             existing.window.lift()
             return
-        self.history_window = HistoryWindow(
-            self.root, self.collector.db_path if self.collector else DEFAULT_DB_PATH)
+        self.history_window = HistoryWindow(self.root, self.database_path(), data_kind=self.data_kind)
 
     def select_location(self, point):
         if self.collector and self.collector.running:
@@ -245,12 +250,9 @@ class WifiMonitorApp:
 
     def show_locations(self):
         from wifi_optimizer.visualization.locations import LocationWindow
-        from wifi_optimizer.storage import DEFAULT_DB_PATH
-        LocationWindow(self.root, self.collector.db_path if self.collector else DEFAULT_DB_PATH,
-                       self.select_location)
+        LocationWindow(self.root, self.database_path(), self.select_location, data_kind=self.data_kind)
 
     def show_survey(self):
-        from wifi_optimizer.storage import DEFAULT_DB_PATH
         from wifi_optimizer.visualization.survey import SurveyWindow
 
         existing = getattr(self, 'survey_window', None)
@@ -258,8 +260,8 @@ class WifiMonitorApp:
             existing.window.lift()
             return
         space_id = self.selected_location['space_id'] if self.selected_location else None
-        self.survey_window = SurveyWindow(
-            self.root, self.collector.db_path if self.collector else DEFAULT_DB_PATH, space_id)
+        self.survey_window = SurveyWindow(self.root, self.database_path(), space_id,
+                                          data_kind=self.data_kind)
 
     def save_text(self, text, extension):
         path = filedialog.asksaveasfilename(defaultextension=extension)
@@ -286,9 +288,22 @@ class WifiMonitorApp:
 
 
 def main():
+    parser = argparse.ArgumentParser(description='Wi-Fi 품질 모니터링')
+    database = parser.add_mutually_exclusive_group()
+    database.add_argument('--db', type=Path, help='측정 기록을 저장할 SQLite 경로')
+    database.add_argument('--demo', action='store_true', help='가상 측정값으로 오프라인 시연')
+    args = parser.parse_args()
     root = tk.Tk()
-    WifiMonitorApp(root)
-    root.mainloop()
+    if args.demo:
+        from wifi_optimizer.demo import seed_demo
+        with TemporaryDirectory(prefix='wifi-demo-') as directory:
+            path = Path(directory) / 'demo.sqlite3'
+            seed_demo(path)
+            WifiMonitorApp(root, db_path=path, demo=True)
+            root.mainloop()
+    else:
+        WifiMonitorApp(root, db_path=args.db)
+        root.mainloop()
 
 
 if __name__ == "__main__":

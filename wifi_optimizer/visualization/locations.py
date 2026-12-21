@@ -3,15 +3,17 @@ import sqlite3
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 
-from ..storage import MeasurementStore
+from ..storage import MeasurementStore, SchemaVersionError
 
 
 class LocationWindow:
-    def __init__(self, parent, db_path, select):
+    def __init__(self, parent, db_path, select, *, data_kind='real'):
         self.db_path, self.select = db_path, select
+        self.data_kind = data_kind
         self.window = tk.Toplevel(parent)
-        self.window.title('공간별 측정 위치 · 좌표 단위 m')
-        self.window.geometry('900x850')
+        kind = '예제' if data_kind == 'example' else '실측'
+        self.window.title(f'공간별 측정 위치 · {kind} · 좌표 단위 m')
+        self.window.geometry('900x720')
         self.space = ttk.Combobox(self.window, state='readonly', width=40)
         self.space.pack(pady=8)
         self.space.bind('<<ComboboxSelected>>', lambda _: self.refresh())
@@ -22,7 +24,7 @@ class LocationWindow:
                               ('평균 새로고침', self.refresh), ('선택 지점 적용', self.apply)]:
             ttk.Button(controls, text=label, command=action).pack(side='left', padx=4)
         ttk.Label(self.window, text='좌측 상단 (0, 0) 기준 · x는 오른쪽, y는 아래쪽 거리(m)\n'
-                  '평균은 실제 기록만 포함 · Ping/손실은 외부 대상 · 실패/미측정 값 제외').pack(pady=8)
+                  f'평균은 {kind} 기록만 포함 · Ping/손실은 외부 대상 · 실패/미측정 값 제외').pack(pady=8)
         self.canvas = tk.Canvas(self.window, width=460, height=440, bg='white',
                                 highlightthickness=0)
         self.canvas.pack()
@@ -123,7 +125,7 @@ class LocationWindow:
         try:
             with MeasurementStore(self.db_path) as store:
                 return action(store)
-        except (ValueError, OSError, sqlite3.Error) as exc:
+        except (ValueError, OSError, sqlite3.Error, SchemaVersionError) as exc:
             messagebox.showerror('공간 작업 실패', str(exc), parent=self.window)
 
     def reload_spaces(self):
@@ -180,7 +182,7 @@ class LocationWindow:
         if not space:
             self.draw_plan()
             return
-        rows = self.run(lambda store: store.location_averages(space['id'])) or []
+        rows = self.run(lambda store: store.location_averages(space['id'], data_kind=self.data_kind)) or []
         self.table_points = {row['id']: row for row in rows}
         def number(value):
             return '—' if value is None else f'{value:.2f}'

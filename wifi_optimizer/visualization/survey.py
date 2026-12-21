@@ -8,7 +8,7 @@ from ..analysis.coverage import (
 )
 from ..analysis.quality import finite
 from ..optimization.recommendations import diagnose, placement_advice
-from ..storage import MeasurementStore
+from ..storage import MeasurementStore, SchemaVersionError
 
 
 def _color(value, worst, best):
@@ -18,13 +18,14 @@ def _color(value, worst, best):
 
 
 class SurveyWindow:
-    def __init__(self, parent, db_path, space_id=None):
+    def __init__(self, parent, db_path, space_id=None, *, data_kind='real'):
         self.db_path = db_path
+        self.data_kind = data_kind
         self.spaces, self.access_points, self.points = [], [], []
         self.active_space = None
         self.rssi_limit, self.quality_limit = RSSI_LIMIT, QUALITY_LIMIT
         self.window = tk.Toplevel(parent)
-        self.window.title('Wi-Fi 공간 분석')
+        self.window.title('Wi-Fi 공간 분석 · 예제' if data_kind == 'example' else 'Wi-Fi 공간 분석')
         self.window.geometry('1130x760')
         self.window.minsize(1040, 690)
 
@@ -61,6 +62,11 @@ class SurveyWindow:
                                 highlightthickness=0)
         self.canvas.pack(fill='both', expand=True)
         self.canvas.bind('<Configure>', lambda _: self.draw_map())
+        self.canvas.bind('<Motion>', self.show_cell)
+        self.canvas.bind('<Leave>', lambda _: self.cell_label.configure(text=''))
+        self.map_geometry = None
+        self.cell_label = ttk.Label(map_panel, padding=(0, 4))
+        self.cell_label.pack(fill='x')
         self.summary = ttk.Label(map_panel, wraplength=500, justify='left', padding=(0, 7))
         self.summary.pack(fill='x')
 
@@ -100,7 +106,7 @@ class SurveyWindow:
         try:
             with MeasurementStore(self.db_path) as store:
                 self.spaces = store.list_spaces()
-        except (ValueError, OSError, sqlite3.Error) as exc:
+        except (ValueError, OSError, sqlite3.Error, SchemaVersionError) as exc:
             messagebox.showerror('공간 분석 조회 실패', str(exc), parent=self.window)
             return
         self.space['values'] = [f"{space['id']} · {space['name']}" for space in self.spaces]
@@ -121,8 +127,9 @@ class SurveyWindow:
         if self.active_space:
             try:
                 with MeasurementStore(self.db_path) as store:
-                    self.access_points = store.survey_access_points(self.active_space['id'])
-            except (ValueError, OSError, sqlite3.Error) as exc:
+                    self.access_points = store.survey_access_points(self.active_space['id'],
+                                                                     data_kind=self.data_kind)
+            except (ValueError, OSError, sqlite3.Error, SchemaVersionError) as exc:
                 messagebox.showerror('공간 분석 조회 실패', str(exc), parent=self.window)
         self.ap['values'] = [f"{ap['band'] or '대역 미확인'} · {ap['bssid'] or 'BSSID 미확인'} · {ap['ssid'] or 'SSID 미확인'}"
                              for ap in self.access_points]
@@ -143,11 +150,12 @@ class SurveyWindow:
                     space_id = self.active_space['id']
                     if index >= 0:
                         ap = self.access_points[index]
-                        self.points = summarize_points(store.survey_rows(space_id, ap['bssid'], ap['band']))
+                        self.points = summarize_points(store.survey_rows(space_id, ap['bssid'], ap['band'],
+                                                                        data_kind=self.data_kind))
                     else:
                         self.points = summarize_points((row['id'], row['name'], row['x'], row['y'], None)
                                                        for row in store.list_locations(space_id))
-            except (ValueError, OSError, sqlite3.Error) as exc:
+            except (ValueError, OSError, sqlite3.Error, SchemaVersionError) as exc:
                 messagebox.showerror('공간 분석 조회 실패', str(exc), parent=self.window)
         self.recompute()
 
@@ -203,7 +211,8 @@ class SurveyWindow:
                         'external_ping': ('외부 Ping', 'ms'), 'external_loss': ('외부 손실', '%')}
             lines.extend(f'{label} {point.averages[key]:.1f} {unit} ({point.counts[key]}회)'
                          for key, (label, unit) in readings.items() if key in point.averages)
-            source_labels = {'native_wifi': '드라이버 조회', 'estimated_from_signal': '신호 % 환산 추정'}
+            source_labels = {'native_wifi': '드라이버 조회', 'estimated_from_signal': '신호 % 환산 추정',
+                             'example': '시연용 예제'}
             if point.rssi_sources:
                 sources = ', '.join(source_labels.get(source, '미확인') for source in point.rssi_sources)
                 lines.append(f'RSSI 출처 · {sources}')
@@ -222,6 +231,8 @@ class SurveyWindow:
     def draw_map(self):
         canvas = self.canvas
         canvas.delete('all')
+        self.map_geometry = None
+        self.cell_label.configure(text='')
         if self.coverage is None or not self.points:
             canvas.create_text(max(canvas.winfo_width(), 500) / 2, 180,
                                text='공간 / 지점 선택에서 먼저 측정 지점을 등록하세요.')
@@ -236,6 +247,7 @@ class SurveyWindow:
         width, height = self.width / aspect * scale, self.height / aspect * scale
         left, top = (canvas_width - width) / 2, 30 + (canvas_height - 85 - height) / 2
         dx, dy = width / grid.columns, height / grid.rows
+        self.map_geometry = (left, top, width, height, metric)
         canvas.create_rectangle(left, top, left + width, top + height, fill='#e1e6ec', outline='')
         for (column, row), value in grid.values[metric].items():
             x, y = left + column * dx, top + row * dy
@@ -288,8 +300,27 @@ class SurveyWindow:
         if not grid.values[metric]:
             summary += f'\n{label} 보간이 가능한 범위가 없어 유효한 측정 지점만 색으로 표시합니다.'
         else:
-            summary += '\n회색은 이 지표의 보간 범위 밖입니다. 점을 눌러 실측 평균을 확인하세요.'
+            kind = '예제' if self.data_kind == 'example' else '실측'
+            summary += f'\n회색은 이 지표의 보간 범위 밖입니다. 점을 눌러 {kind} 평균을 확인하세요.'
         self.summary.configure(text=summary)
+
+    def show_cell(self, event):
+        text = ''
+        if self.map_geometry:
+            left, top, width, height, metric = self.map_geometry
+            x, y = (event.x - left) / width, (event.y - top) / height
+            grid = self.coverage
+            if 0 <= x <= 1 and 0 <= y <= 1:
+                cell = (min(int(x * grid.columns), grid.columns - 1),
+                        min(int(y * grid.rows), grid.rows - 1))
+                label, unit, *_ = METRICS[metric]
+                value = grid.values[metric].get(cell)
+                position = f'({x * self.width:.2f}, {y * self.height:.2f}) {self.active_space["coordinate_unit"]}'
+                estimate = f'{value:.1f} {unit}' if value is not None else '보간 범위 밖'
+                if value is not None and any(cell in region for region in grid.regions):
+                    estimate += ' · 음영'
+                text = f'{position} · 추정 {label} {estimate}'
+        self.cell_label.configure(text=text)
 
     def select_from_map(self, key):
         self.table.selection_set(key)

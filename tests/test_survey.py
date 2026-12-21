@@ -1,5 +1,6 @@
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from test_storage import sample
@@ -104,6 +105,9 @@ class SurveyTests(unittest.TestCase):
                 self.assertTrue(window.canvas.find_withtag('weak_edge'))
                 self.assertIn('100.0%', window.summary.cget('text'))
                 self.assertIn('AP 배치', window.details.get('1.0', 'end'))
+                left, top, width, height, _ = window.map_geometry
+                window.show_cell(SimpleNamespace(x=left + width / 4, y=top + height / 4))
+                self.assertIn('추정 RSSI -85.0 dBm · 음영', window.cell_label.cget('text'))
                 window.metric.current(1)
                 window.draw_map()
                 self.assertTrue(window.coverage.values['external_ping'])

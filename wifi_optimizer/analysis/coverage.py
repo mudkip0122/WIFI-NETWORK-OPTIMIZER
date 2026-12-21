@@ -103,12 +103,13 @@ def _estimate(metric, points, centers, width, height):
     estimates = {}
     longest = max(width, height)
     x_ratio, y_ratio = width / longest, height / longest
+    weighted_samples = [(x, y, total / count) for (x, y), (total, count) in samples.items()]
+    edges = tuple(zip(boundary, boundary[1:] + boundary[:1]))
     for cell, center in centers.items():
-        if any(_cross(a, b, center) < -1e-12
-               for a, b in zip(boundary, boundary[1:] + boundary[:1])):
+        if any(_cross(a, b, center) < -1e-12 for a, b in edges):
             continue
-        distances = [(hypot((x - center[0]) * x_ratio, (y - center[1]) * y_ratio), total / count)
-                     for (x, y), (total, count) in samples.items()]
+        distances = [(hypot((x - center[0]) * x_ratio, (y - center[1]) * y_ratio), value)
+                     for x, y, value in weighted_samples]
         nearest, exact = min(distances)
         if nearest == 0:
             estimates[cell] = exact
